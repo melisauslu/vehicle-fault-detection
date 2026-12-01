@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import sys
 import time
 import numpy as np
@@ -62,6 +63,7 @@ AYARLI = True
 RAPOR = os.path.join(ANA_KLASOR, "reports", "model")
 TAHMIN = os.path.join(ANA_KLASOR, "data", "model")
 PARAMETRELER = en_iyi_parametreleri_oku() if AYARLI and os.path.exists(EN_IYI_PARAMETRELER) else {}
+GPU_VAR = shutil.which("nvidia-smi") is not None and os.system("nvidia-smi > /dev/null 2>&1") == 0   # Colab GPU
 
 
 # ============================================================================
@@ -224,7 +226,10 @@ def ozellik_sec(yontem, X_tr, y_tr, surus_tr, siniflar, tohum):
 # ============================================================================
 def siniflandir(ad, X_tr, y_tr, X_va, rng):
     if ad in ("SVM", "XGBoost"):                       # ML ile aynı model ve kurallar (ortak.py)
-        return denetimli_egit_tahmin(ad, model_kur(ad, PARAMETRELER.get(ad)), X_tr, y_tr, X_va)
+        p = dict(PARAMETRELER.get(ad) or {})
+        if ad == "XGBoost" and GPU_VAR:
+            p["device"] = "cuda"                       # aynı algoritma (hist), yalnızca GPU'da → çok daha hızlı
+        return denetimli_egit_tahmin(ad, model_kur(ad, p), X_tr, y_tr, X_va)
     if ad == "kNN":
         m = make_pipeline(StandardScaler(), KNeighborsClassifier(5))
         i = alt_ornek(y_tr, SVM_MAKS_ORNEK, rng)       # k-NN tahmin süresi eğitim boyuyla büyür → SVM ile aynı sınır
@@ -263,6 +268,8 @@ if __name__ == "__main__":
     if SON_TEST:
         print("!!! SON TEST: 28 eğitim sürüşüyle eğitilip 7 test sürüşünde ölçülüyor !!!\n")
     meta_kolon = ["dosya", "ariza_tipi", "ariza_siddeti", "ariza_suresi_s", "pencere_bitis_s"]
+    print(f"SVM/XGBoost ayarları: {'AYARLI (hiperparametre_en_iyi.json)' if PARAMETRELER else 'varsayılan'}  |  "
+          f"XGBoost: {'GPU' if GPU_VAR else 'CPU'}\n")
 
     for b_no, (bolme, egitim, dogrulama) in enumerate(bolme_listesi):
         o = fizik_ekle(oz, kat_sabitleri(oz, egitim, bilgi))            # sabitler yalnızca eğitimden
