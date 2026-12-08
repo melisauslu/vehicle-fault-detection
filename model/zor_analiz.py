@@ -9,10 +9,11 @@ from ortak import ANA_KLASOR
 # Zor arızaları İYİLEŞTİRMEDEN ÖNCE TEŞHİS: model nerede hata yapıyor?
 # Yalnızca çapraz doğrulama tahminlerine bakar (test sürüşlerine dokunmaz).
 MODEL = "XGBoost"
-SET = "ham+fizik+gecmis"    # ana sonuç seti (uzun geçmişten önceyle karşılaştırmak için: "ham+fizik")
+SET = "ham+fizik+gecmis"    # sürüklenme deneyi: önce bu, sonra "ham+fizik+gecmis" ile çalıştır
+DOSYA = "ml_tahminler_ayarli_suruklenme.csv"   # ml_modeller.py sürüklenme deneyinin tahminleri (iki set de içinde)
 ZOR = ["surukleme", "sabit_kayma", "takilma", "kazanc"]
 
-t = pd.read_csv(os.path.join(ANA_KLASOR, "data", "model", "ml_tahminler.csv"), sep=";", low_memory=False)
+t = pd.read_csv(os.path.join(ANA_KLASOR, "data", "model", DOSYA), sep=";", low_memory=False)
 t = t[(t["model"] == MODEL) & (t["ozellik_seti"] == SET)].copy()
 liste = pd.read_csv(os.path.join(ANA_KLASOR, "data", "faulty", "ariza_listesi.csv"), sep=";")
 t = t.merge(liste[["dosya", "ariza_sinyali"]], on="dosya", how="left")
