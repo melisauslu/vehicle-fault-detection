@@ -25,10 +25,20 @@ OZELLIK_SETLERI = {
     "ham+fizik": ["ham_istatistik", "fizik_dusuk"],
     "ham+fizik+gecmis": ["ham_istatistik", "fizik_dusuk", "uzun_gecmis"],
     "ham+fizik+gecmis+riskli": ["ham_istatistik", "fizik_dusuk", "uzun_gecmis", "fizik_riskli"],
+    # 15/30 dk sürüklenme özellikleri (veri_hazirla.py → SURUKLENME): sürüklenmeyi sabit kaymadan ayırmak için
+    "ham+fizik+gecmis+suruklenme": ["ham_istatistik", "fizik_dusuk", "uzun_gecmis", "suruklenme"],
 }
 ANA_SET = "ham+fizik+gecmis"     # özellik önemi bu set için yazdırılır
 DENETIMLI = ["RandomForest", "XGBoost", "SVM"]     # etiketli: arıza var mı + hangi arıza (10 sınıf)
 DENETIMSIZ = ["IsolationForest"]                   # yalnızca sağlam pencerelerle eğitilir: arıza var mı
+
+# SÜRÜKLENME DENEYİ — yalnızca karşılaştırılan iki set ve XGBoost (kısa sürsün diye), yalnızca çapraz doğrulama.
+# Çıktı dosyalarının adına DENEY eklenir → eski sonuç dosyalarının üstüne yazılmaz.
+# Normal (bütün modeller, bütün setler) çalıştırmaya dönmek için: DENEY = ""
+DENEY = "_suruklenme"
+if DENEY:
+    OZELLIK_SETLERI = {k: OZELLIK_SETLERI[k] for k in ["ham+fizik+gecmis", "ham+fizik+gecmis+suruklenme"]}
+    DENETIMLI, DENETIMSIZ = ["XGBoost"], []
 # Sinyal seçimi deneyi: buraya yazılan sensörler modelden çıkarılır (kendi istatistikleri + onları kullanan
 # fizik kalıntıları). Boş liste = bütün sensörler. Adaylar sinyal_onemi.py ile belirlenir; karar çapraz
 # doğrulamayla verilir, son testte doğrulanır.
@@ -41,7 +51,9 @@ CIKARILAN_SINYALLER = []
 AYARLI = True
 
 # Son test (7 sürüş) YALNIZCA bütün kararlar bittikten sonra, bir kez True yapılır (sızıntı kuralı 6)
-SON_TEST = True
+SON_TEST = False
+if SON_TEST and DENEY:
+    raise SystemExit("Deney sırasında son test açılmaz: önce DENEY = \"\" yap (yalnızca bütün kararlar bitince)")
 
 
 # ============================================================================
@@ -130,7 +142,7 @@ for bolme, egitim, dogrulama in bolme_listesi:
 # ============================================================================
 # KAYDET VE ÖZETLE
 # ============================================================================
-ek = ("_ayarli" if AYARLI else "") + ("_son_test" if SON_TEST else "")
+ek = ("_ayarli" if AYARLI else "") + ("_son_test" if SON_TEST else "") + DENEY
 s = pd.DataFrame(sonuclar)
 s.to_csv(os.path.join(RAPOR, f"ml_sonuclar{ek}.csv"), sep=";", index=False)
 pd.DataFrame(sinif_f1).to_csv(os.path.join(RAPOR, f"ml_sinif_f1{ek}.csv"), sep=";", index=False)
@@ -153,8 +165,10 @@ if onem:
     on = (pd.DataFrame(onem).groupby(["model", "ozellik_seti", "ozellik"])["onem"].mean().reset_index()
           .sort_values("onem", ascending=False))
     on.to_csv(os.path.join(RAPOR, f"ml_ozellik_onemi{ek}.csv"), sep=";", index=False)
-    print(f"\n=== En önemli 10 özellik (RandomForest, {ANA_SET}) ===")
-    print(on[(on["model"] == "RandomForest") & (on["ozellik_seti"] == ANA_SET)]
+    agac = "RandomForest" if "RandomForest" in DENETIMLI else "XGBoost"
+    goster = "ham+fizik+gecmis+suruklenme" if DENEY else ANA_SET    # deneyde: yeni özellikler listede var mı?
+    print(f"\n=== En önemli 10 özellik ({agac}, {goster}) ===")
+    print(on[(on["model"] == agac) & (on["ozellik_seti"] == goster)]
           .head(10)[["ozellik", "onem"]].round(4).to_string(index=False))
 
 # Karışıklık matrisleri (bütün katların tahminleri birlikte, satır = gerçek, oranlar)
