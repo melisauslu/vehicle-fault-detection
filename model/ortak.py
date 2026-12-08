@@ -18,7 +18,7 @@ from xgboost import XGBClassifier
 # EĞİTİM pencerelerinden öğrenilir; doğrulama/test pencerelerine yalnızca uygulanır.
 
 ANA_KLASOR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VERI = os.environ.get("VERI_KLASORU") or os.path.join(ANA_KLASOR, "data", "model")   # pencere_duyarlilik.py başka klasör verir
+VERI = os.path.join(ANA_KLASOR, "data", "model")
 EN_IYI_PARAMETRELER = os.path.join(ANA_KLASOR, "reports", "model", "hiperparametre_en_iyi.json")
 DT = 0.1
 SEED = 42
@@ -168,8 +168,9 @@ def fizik_ekle(oz, sabitler):
     o["su_isinmasi_farki__ort"] = o["su_isinmasi__ort"] - o["isitici_guc_pozitif__ort"] / sabitler["K"]
     o["soc_farki"] = o["soc_degisim"] - 100 * o["akim_Ah"] / sabitler["Q"]
     o["direnc_orani"] = o["vi_egimi"] / np.polyval(sabitler["R_fit"], o["Battery Temperature [°C]__ort"])
-    if "soc_degisim_5dk" in o:                             # uzun geçmiş özelliği (veri_hazirla.py'de UZUN)
-        o["soc_farki_5dk"] = o["soc_degisim_5dk"] - 100 * o["akim_Ah_5dk"] / sabitler["Q"]
+    for d in ("5dk", "15dk", "30dk"):                      # uzun geçmiş (5 dk) ve sürüklenme (15/30 dk) özellikleri
+        if f"soc_degisim_{d}" in o:                        # (veri_hazirla.py'de UZUN ve SURUKLENME)
+            o[f"soc_farki_{d}"] = o[f"soc_degisim_{d}"] - 100 * o[f"akim_Ah_{d}"] / sabitler["Q"]
     return o
 
 
@@ -187,6 +188,8 @@ KALINTI_SENSORLERI = {
     "su_isinmasi": [CIKIS, GIRIS],
     "soc_farki": [SOC, I_BAT],
     "soc_farki_5dk": [SOC, I_BAT],
+    "soc_farki_15dk": [SOC, I_BAT],
+    "soc_farki_30dk": [SOC, I_BAT],
     "su_isinmasi_farki": [CIKIS, GIRIS, ISI_P],
     "direnc_orani": [V_BAT, I_BAT, T_BAT],
 }

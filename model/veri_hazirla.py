@@ -12,14 +12,13 @@ ANA_KLASOR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMIZ = os.path.join(ANA_KLASOR, "data", "clean_B")
 ARIZALI = os.path.join(ANA_KLASOR, "data", "faulty")
 SPLIT = os.path.join(ANA_KLASOR, "split.csv")
-CIKTI = os.environ.get("VERI_KLASORU") or os.path.join(ANA_KLASOR, "data", "model")   # pencere_duyarlilik.py başka klasör verir
+CIKTI = os.path.join(ANA_KLASOR, "data", "model")
 
 # ============================================================================
 # AYARLAR
 # ============================================================================
 DT = 0.1                 # 10 Hz
-PENCERE = int(os.environ.get("PENCERE_S", 30)) * 10   # 30 s (BİZİM KARARIMIZ); diğer boylar: pencere_duyarlilik.py
-DL_KAYDET = os.environ.get("DL_KAYDET", "1") == "1"   # pencere_duyarlilik.py DL dizilerini kaydetmez
+PENCERE = 300            # 30 s  (BİZİM KARARIMIZ: başlangıç değeri; 10 s ve 60 s de denenecek)
 ADIM = 50                # 5 s
 DL_SEYREKLESTIR = 5      # derin öğrenme için her 5. satır (2 Hz): sensörler zaten 0.2–1 s'de güncelleniyor
 KAT_SAYISI = 5           # eğitim sürüşlerinde sürüş bazında 5 katlı çapraz doğrulama
@@ -68,6 +67,27 @@ GECMIS = 3000
 DEGISMEDEN = [V_BAT, I_BAT, T_BAT]
 UZUN = [f"{kn}__degismeden_s" for kn in DEGISMEDEN] + ["gerilim_farki__egim_5dk"]
 UZUN_KAT_BAGIMLI = ["soc_farki_5dk"]
+
+# SÜRÜKLENME ÖZELLİKLERİ — zor_analiz.py bulgusu (XGBoost, ham+fizik+gecmis, 5 kat): sürüklenme çoğu zaman fark
+# ediliyor (L = 0.5'te alarm %88) ama SABİT KAYMA ile karıştırılıyor (yanlış tahminlerin %52'si; arıza 15 dk'dan
+# uzun sürünce doğru oran 0.01). İkisinde de sensör "olması gerekenden farklı" okur. Farkları:
+#   sabit kayma: sapma bir anda gelir, sonra SABİT kalır      [Wang: x̂ = x + C]
+#   sürüklenme:  sapma sıfırdan başlar, zamanla BÜYÜR          [Wang §2.3: x̂ = x + k·t]
+# 5 dk'lık eğim bu büyümeyi göremeyecek kadar kısa (ör. L = 0.2, aralık 10 V → 5 dk'da yalnızca 0.12 V).
+# BİZİM KARARIMIZ: 15 ve 30 dk. Sürüş başında eldeki geçmiş kullanılır (uzun geçmişle aynı kural, boş değer yok).
+#   gerilim_farki__egim_{15,30}dk  V_ısıtıcı − V_bat farkının 15/30 dk eğimi [V/s]
+#                                  sürüklenmede 5/15/30 dk eğimleri birbirine yakın (düzgün rampa); sabit kaymada
+#                                  sıçrama uzun pencerenin içindeyse uzun eğim büyük, kısa eğim ≈ 0 (tutarsız)
+#   gerilim_farki__fark_{15,30}dk  (son 30 s ortalaması) − (15/30 dk önceki 30 s ortalaması) [V]
+#                                  sürüş daha kısaysa sürüşün ilk 30 s'si kullanılır
+#   soc_farki_{15,30}dk            15/30 dk'da ΔSoC − 100·∫I dt / Q [Tez-B Eq 3.26]; akım sürüklenmesinde hata
+#                                  zamanın karesiyle birikir. Q kata bağlı → ortak.py/fizik_ekle() hesaplar
+# Ayrı bir özellik grubu ("suruklenme"): eski setler (ham+fizik+gecmis) birebir aynı kalır → önce/sonra
+# karşılaştırması aynı çalıştırmada yapılabilir.
+SURUKLENME_DK = [15, 30]
+SURUKLENME = [f"gerilim_farki__{a}_{d}dk" for d in SURUKLENME_DK for a in ("egim", "fark")]
+SURUKLENME_KAT_BAGIMLI = [f"soc_farki_{d}dk" for d in SURUKLENME_DK]
+SURUKLENME_YARDIMCI = [f"{a}_{d}dk" for d in SURUKLENME_DK for a in ("soc_degisim", "akim_Ah")]
 
 # ============================================================================
 # VERİYİ OKU
@@ -165,28 +185,35 @@ def pencere_ozellikleri(W):
     return o
 
 
-def uzun_gecmis(x, son):
-    # x: (satır, kanal) bütün dosya; son: pencerelerin bitiş satırları. Açıklama yukarıda (UZUN).
-    bas = np.maximum(son - GECMIS + 1, 0)                  # geçmişin ilk satırı (sürüş başında daha kısa)
-    say = son - bas + 1
+def aralik_toplami(v, bas, son):
+    # [bas, son] aralıklarının toplamı (kümülatif toplamla, her pencere için)
+    c = np.concatenate([[0.0], np.cumsum(v)])
+    return c[son + 1] - c[bas]
 
-    def topla(v):                                          # [bas, son] aralığının toplamı (kümülatif toplamla)
-        c = np.concatenate([[0.0], np.cumsum(v)])
-        return c[son + 1] - c[bas]
 
-    o = {}
-    # en küçük kareler eğimi: (Σty − Σt·Σy/n) / (Σt² − (Σt)²/n); t pencere sonuna göre (sayısal doğruluk için)
-    y = x[:, kanallar.index("gerilim_farki")]
+def gecmis_egimi(y, son, uzunluk):
+    # her pencere için son `uzunluk` satırdaki doğrusal eğim [birim/s] (sürüş başında eldeki kadar)
+    # en küçük kareler; t pencere sonuna göre (sayısal doğruluk için)
+    bas = np.maximum(son - uzunluk + 1, 0)
     egimler = np.empty(len(son))
     for j, (b, s) in enumerate(zip(bas, son)):
         t = (np.arange(b, s + 1) - s) * DT
         tc = t - t.mean()
         egimler[j] = np.dot(tc, y[b:s + 1] - y[b:s + 1].mean()) / np.dot(tc, tc)
-    o["gerilim_farki__egim_5dk"] = egimler
+    return egimler
+
+
+def uzun_gecmis(x, son):
+    # x: (satır, kanal) bütün dosya; son: pencerelerin bitiş satırları. Açıklama yukarıda (UZUN).
+    bas = np.maximum(son - GECMIS + 1, 0)                  # geçmişin ilk satırı (sürüş başında daha kısa)
+    say = son - bas + 1
+
+    o = {}
+    o["gerilim_farki__egim_5dk"] = gecmis_egimi(x[:, kanallar.index("gerilim_farki")], son, GECMIS)
     # SoC ve akım yapı taşları (30 s'lik soc_degisim / akim_Ah ile aynı tanım, 5 dk için)
     soc = x[:, kanallar.index(SOC)]
     o["soc_degisim_5dk"] = soc[son] - soc[bas]
-    o["akim_Ah_5dk"] = topla(x[:, ii]) * DT / 3600
+    o["akim_Ah_5dk"] = aralik_toplami(x[:, ii], bas, son) * DT / 3600
     # değerin son değiştiği satır → o andan beri geçen süre
     n = np.arange(len(x))
     for kn in DEGISMEDEN:
@@ -194,6 +221,23 @@ def uzun_gecmis(x, son):
         degisti = np.r_[True, np.abs(np.diff(v)) > 1e-9]
         son_degisim = np.maximum.accumulate(np.where(degisti, n, 0))
         o[f"{kn}__degismeden_s"] = np.minimum(son - son_degisim[son], say - 1) * DT
+    return o
+
+
+def suruklenme_ozellikleri(x, son):
+    # 15 / 30 dk'lık özellikler (açıklama yukarıda, SURUKLENME). Yalnızca geçmiş veri kullanılır.
+    y = x[:, kanallar.index("gerilim_farki")]
+    soc, akim = x[:, kanallar.index(SOC)], x[:, ii]
+    o = {}
+    for d in SURUKLENME_DK:
+        n = int(round(d * 60 / DT))                        # dakika → satır
+        bas = np.maximum(son - n + 1, 0)
+        o[f"gerilim_farki__egim_{d}dk"] = gecmis_egimi(y, son, n)
+        once = np.maximum(son - n, PENCERE - 1)            # d dk önceki 30 s'nin son satırı (en erken: sürüş başı)
+        o[f"gerilim_farki__fark_{d}dk"] = (aralik_toplami(y, son - PENCERE + 1, son)
+                                           - aralik_toplami(y, once - PENCERE + 1, once)) / PENCERE
+        o[f"soc_degisim_{d}dk"] = soc[son] - soc[bas]
+        o[f"akim_Ah_{d}dk"] = aralik_toplami(akim, bas, son) * DT / 3600
     return o
 
 
@@ -215,7 +259,8 @@ def isle(d, ad, kaynak, tip, sinyal, siddet, n0):
         bas = bas[bas + PENCERE - 1 >= n0]
     W = pencereler(x, bas)
     son = bas + PENCERE - 1
-    oz_parcalar.append(pd.DataFrame({**pencere_ozellikleri(W), **uzun_gecmis(x, son)}))
+    oz_parcalar.append(pd.DataFrame({**pencere_ozellikleri(W), **uzun_gecmis(x, son),
+                                     **suruklenme_ozellikleri(x, son)}))
     meta_parcalar.append(pd.DataFrame({
         "dosya": ad, "surus": kaynak, "grup": grup.get(kaynak, "?"), "kat": kat[kaynak],
         "pencere_bitis_s": np.round(son * DT, 1),
@@ -225,10 +270,9 @@ def isle(d, ad, kaynak, tip, sinyal, siddet, n0):
         "ariza_siddeti": 0.0 if n0 is None else siddet,
         "ariza_suresi_s": 0.0 if n0 is None else np.round((son - n0 + 1) * DT, 1),   # arıza ne zamandır var
     }))
-    if DL_KAYDET:
-        Wd = W[:, ::DL_SEYREKLESTIR].astype(np.float32)    # derin öğrenme için 2 Hz
-        X_ham.append(Wd[:, :, ham_idx])
-        X_fizik.append(Wd[:, :, fizik_idx])
+    Wd = W[:, ::DL_SEYREKLESTIR].astype(np.float32)        # derin öğrenme için 2 Hz
+    X_ham.append(Wd[:, :, ham_idx])
+    X_fizik.append(Wd[:, :, fizik_idx])
 
 
 for ad, d in saglam.items():
@@ -240,24 +284,24 @@ for _, r in liste.iterrows():
 
 oz = pd.concat(oz_parcalar, ignore_index=True)
 meta = pd.concat(meta_parcalar, ignore_index=True)
-if DL_KAYDET:
-    X_ham, X_fizik = np.concatenate(X_ham), np.concatenate(X_fizik)
+X_ham, X_fizik = np.concatenate(X_ham), np.concatenate(X_fizik)
 
 # ============================================================================
 # KAYDET
 # ============================================================================
 os.makedirs(CIKTI, exist_ok=True)
 pd.concat([meta, oz], axis=1).to_csv(os.path.join(CIKTI, "pencereler_ozellik.csv"), sep=";", index=False)
-if DL_KAYDET:
-    np.savez_compressed(os.path.join(CIKTI, "pencereler_ham.npz"), X_ham=X_ham, X_fizik=X_fizik)
+np.savez_compressed(os.path.join(CIKTI, "pencereler_ham.npz"), X_ham=X_ham, X_fizik=X_fizik)
 
+haric = YARDIMCI + UZUN + SURUKLENME + SURUKLENME_YARDIMCI     # kendi gruplarında olanlar
 ozellik_gruplari = {
-    "ham_istatistik": [c for c in oz.columns if c.split("__")[0] in HAM and c not in YARDIMCI + UZUN],
-    "fizik_dusuk": [c for c in oz.columns if c.split("__")[0] in YENI and c not in YARDIMCI + UZUN]
+    "ham_istatistik": [c for c in oz.columns if c.split("__")[0] in HAM and c not in haric],
+    "fizik_dusuk": [c for c in oz.columns if c.split("__")[0] in YENI and c not in haric]
                    + [k for k, v in KAT_BAGIMLI.items() if v == "dusuk"],
     "fizik_riskli": [k for k, v in KAT_BAGIMLI.items() if v == "riskli"],
     "uzun_gecmis": UZUN + UZUN_KAT_BAGIMLI,
-    "yardimci": YARDIMCI,
+    "suruklenme": SURUKLENME + SURUKLENME_KAT_BAGIMLI,
+    "yardimci": YARDIMCI + SURUKLENME_YARDIMCI,
 }
 bilgi = {
     "pencere_satir": PENCERE, "adim_satir": ADIM, "dl_seyreklestir": DL_SEYREKLESTIR,
@@ -275,10 +319,9 @@ pd.set_option("display.width", 200)
 print(f"Toplam pencere: {len(meta)}")
 print(f"Özellik sayısı — ham istatistik: {len(ozellik_gruplari['ham_istatistik'])}, fizik (düşük risk): "
       f"{len(ozellik_gruplari['fizik_dusuk'])}, fizik (riskli): {len(ozellik_gruplari['fizik_riskli'])}, "
-      f"uzun geçmiş: {len(ozellik_gruplari['uzun_gecmis'])}"
-      f"  (soc_farki, soc_farki_5dk, su_isinmasi_farki, direnc_orani her katta model kodunda hesaplanır)")
-if DL_KAYDET:
-    print(f"Derin öğrenme dizileri: X_ham {X_ham.shape}, X_fizik {X_fizik.shape}  (pencere, zaman adımı, kanal)\n")
+      f"uzun geçmiş: {len(ozellik_gruplari['uzun_gecmis'])}, sürüklenme: {len(ozellik_gruplari['suruklenme'])}"
+      f"  (soc_farki, soc_farki_5/15/30dk, su_isinmasi_farki, direnc_orani her katta model kodunda hesaplanır)")
+print(f"Derin öğrenme dizileri: X_ham {X_ham.shape}, X_fizik {X_fizik.shape}  (pencere, zaman adımı, kanal)\n")
 print("Pencere sayısı, arıza tipi × grup:")
 print(pd.crosstab(meta["ariza_tipi"], meta["grup"], margins=True, margins_name="toplam").to_string())
 print("\nKatlara göre sürüş ve pencere sayısı (−1 = son test):")
@@ -304,8 +347,13 @@ print("\nUzun geçmiş özellikleri, arıza tipine göre ortanca |değer| (sağl
 print(u.groupby(meta["ariza_tipi"])[ozellik_gruplari["uzun_gecmis"]].agg(lambda v: v.abs().median())
       .rename(columns=lambda c: c.replace("Battery ", "").replace(" [V]", "").replace(" [A]", "")
               .replace(" [°C]", "")).to_string(float_format=lambda v: f"{v:.4g}"))
-if DL_KAYDET:
-    kayit_mb = os.path.getsize(os.path.join(CIKTI, "pencereler_ham.npz")) / 1e6
-    print(f"\nKaydedildi: {CIKTI}: pencereler_ozellik.csv, pencereler_ham.npz ({kayit_mb:.0f} MB), bilgi.json")
-else:
-    print(f"\nKaydedildi: {CIKTI}: pencereler_ozellik.csv, bilgi.json (DL dizileri kaydedilmedi)")
+# Yeni sürüklenme özellikleri sürüklenmeyi sabit kaymadan ayırıyor mu? YALNIZCA eğitim sürüşleri (test'e bakılmaz).
+# Beklenti: egim ve fark sürüklenmede sağlamdan ve sabit kaymadan büyük; soc_farki akım arızalarında büyük.
+e = u["kat"] >= 0
+print("\nSürüklenme özellikleri, arıza tipi × sensöre göre ortanca |değer| (yalnızca eğitim sürüşleri):")
+etiket = (meta["ariza_tipi"] + " " + meta["ariza_sinyali"].str.replace("Battery ", "").str.split(" ").str[0]).str.strip()
+secili = meta["ariza_tipi"].isin(["saglam", "surukleme", "sabit_kayma", "kazanc"])
+print(u[e & secili].groupby(etiket[e & secili])[ozellik_gruplari["suruklenme"]].agg(lambda v: v.abs().median())
+      .rename(columns=lambda c: c.replace("gerilim_farki__", "Vfark_")).to_string(float_format=lambda v: f"{v:.3g}"))
+kayit_mb = os.path.getsize(os.path.join(CIKTI, "pencereler_ham.npz")) / 1e6
+print(f"\nKaydedildi: data/model/pencereler_ozellik.csv, pencereler_ham.npz ({kayit_mb:.0f} MB), bilgi.json")
