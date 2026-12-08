@@ -1,0 +1,7 @@
+# Demo arayüzünün renkleri: siyah zemin, mor vurgu (yeşil ve mor grafikler demo/arayuz.py içinde)
+[theme]
+base = "dark"
+primaryColor = "#a855f7"
+backgroundColor = "#000000"
+secondaryBackgroundColor = "#141414"
+textColor = "#e8e8e8"
