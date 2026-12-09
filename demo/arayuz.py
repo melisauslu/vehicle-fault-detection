@@ -101,8 +101,6 @@ else:
                                                                      format_func=yer_adi)
     sec["surus"] = sec["kaynak"]
     st.sidebar.caption(f"Arıza yeri: {yer_adi(sec)}")
-gercegi_goster = st.sidebar.checkbox("Gerçek durumu göster", value=True,
-                                     help="Kapalıyken arızanın türü ve başladığı an sona kadar gizlenir")
 hiz = st.sidebar.select_slider("Oynatma hızı", ["Yavaş", "Normal", "Hızlı"], value="Normal")
 bekle = {"Yavaş": 0.4, "Normal": 0.12, "Hızlı": 0.02}[hiz]
 oynat = st.sidebar.button("▶ Oynat", type="primary", use_container_width=True)
@@ -155,7 +153,6 @@ alt_bilgi = st.empty()
 
 def ciz(i):
     simdi = dakika[i]
-    goster_gercek = gercegi_goster or i == len(p) - 1
     alarm_verildi = alarm_i is not None and i >= alarm_i
 
     with ust.container():
@@ -163,8 +160,7 @@ def ciz(i):
         c1.metric("Sürüş zamanı", f"{int(simdi)}:{int(simdi % 1 * 60):02d}")
         c2.metric(f"Bu pencerede model (%{guven[i] * 100:.0f} olasılıkla)", TIP[tahmin[i]])
         c3.metric("Art arda arıza penceresi", f"{min(ardisik[i], N)} / {N}")
-        c4.metric("Gerçek durum", (TIP[sec["ariza_tipi"]] if simdi >= (baslangic_dk or np.inf) else "Sağlam")
-                  if goster_gercek else "gizli")
+        c4.metric("Gerçek durum", TIP[sec["ariza_tipi"]] if simdi >= (baslangic_dk or np.inf) else "Sağlam")
         if alarm_verildi:
             kac = int((tahmin[alarm_i - N + 1:alarm_i + 1] == teshis).sum())
             metin, sinif = (f"🚨 ALARM — {TIP[teshis]} ({dakika[alarm_i]:.1f}. dakikada verildi · "
@@ -179,7 +175,7 @@ def ciz(i):
                                          value_name="deger")
     h["sinyal"] = h["sinyal"].map(GOSTER)
     katmanlar = []
-    if goster_gercek and baslangic_dk is not None and simdi >= baslangic_dk:
+    if baslangic_dk is not None and simdi >= baslangic_dk:
         katmanlar.append(alt.Chart(pd.DataFrame({"dakika": [baslangic_dk]})).mark_rule(
             color=GRI, strokeDash=[6, 4], strokeWidth=2).encode(x="dakika:Q"))
     if alarm_verildi:
