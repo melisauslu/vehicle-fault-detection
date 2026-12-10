@@ -12,14 +12,15 @@ ANA_KLASOR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMIZ = os.path.join(ANA_KLASOR, "data", "clean_B")
 ARIZALI = os.path.join(ANA_KLASOR, "data", "faulty")
 SPLIT = os.path.join(ANA_KLASOR, "split.csv")
-CIKTI = os.path.join(ANA_KLASOR, "data", "model")
+CIKTI = os.environ.get("VERI_KLASORU") or os.path.join(ANA_KLASOR, "data", "model")   # adim_duyarlilik.py başka klasör verir
 
 # ============================================================================
 # AYARLAR
 # ============================================================================
 DT = 0.1                 # 10 Hz
 PENCERE = 300            # 30 s  (BİZİM KARARIMIZ: başlangıç değeri; 10 s ve 60 s de denenecek)
-ADIM = 50                # 5 s
+ADIM = int(os.environ.get("ADIM_S", 5)) * 10   # 5 s (BİZİM KARARIMIZ); diğer adımlar: adim_duyarlilik.py
+DL_KAYDET = os.environ.get("DL_KAYDET", "1") == "1"   # adim_duyarlilik.py derin öğrenme dizilerini kaydetmez
 DL_SEYREKLESTIR = 5      # derin öğrenme için her 5. satır (2 Hz): sensörler zaten 0.2–1 s'de güncelleniyor
 KAT_SAYISI = 5           # eğitim sürüşlerinde sürüş bazında 5 katlı çapraz doğrulama
 SEED = 42
@@ -291,7 +292,8 @@ X_ham, X_fizik = np.concatenate(X_ham), np.concatenate(X_fizik)
 # ============================================================================
 os.makedirs(CIKTI, exist_ok=True)
 pd.concat([meta, oz], axis=1).to_csv(os.path.join(CIKTI, "pencereler_ozellik.csv"), sep=";", index=False)
-np.savez_compressed(os.path.join(CIKTI, "pencereler_ham.npz"), X_ham=X_ham, X_fizik=X_fizik)
+if DL_KAYDET:
+    np.savez_compressed(os.path.join(CIKTI, "pencereler_ham.npz"), X_ham=X_ham, X_fizik=X_fizik)
 
 haric = YARDIMCI + UZUN + SURUKLENME + SURUKLENME_YARDIMCI     # kendi gruplarında olanlar
 ozellik_gruplari = {
@@ -355,5 +357,8 @@ etiket = (meta["ariza_tipi"] + " " + meta["ariza_sinyali"].str.replace("Battery 
 secili = meta["ariza_tipi"].isin(["saglam", "surukleme", "sabit_kayma", "kazanc"])
 print(u[e & secili].groupby(etiket[e & secili])[ozellik_gruplari["suruklenme"]].agg(lambda v: v.abs().median())
       .rename(columns=lambda c: c.replace("gerilim_farki__", "Vfark_")).to_string(float_format=lambda v: f"{v:.3g}"))
-kayit_mb = os.path.getsize(os.path.join(CIKTI, "pencereler_ham.npz")) / 1e6
-print(f"\nKaydedildi: data/model/pencereler_ozellik.csv, pencereler_ham.npz ({kayit_mb:.0f} MB), bilgi.json")
+if DL_KAYDET:
+    kayit_mb = os.path.getsize(os.path.join(CIKTI, "pencereler_ham.npz")) / 1e6
+    print(f"\nKaydedildi: {CIKTI}: pencereler_ozellik.csv, pencereler_ham.npz ({kayit_mb:.0f} MB), bilgi.json")
+else:
+    print(f"\nKaydedildi: {CIKTI}: pencereler_ozellik.csv, bilgi.json (derin öğrenme dizileri kaydedilmedi)")
